@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Tilt Soundscape</title>
+<meta name="claude:search" content="A mobile web app where you upload or record three short audio clips (Nature, Human, Machine). Tilting or shaking your phone crossfades the looping sounds and changes the screen colour from green to orange to cyan. Includes a vertical slider fallback for laptops. Similar to a motion-controlled sound mixer.">
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;color:#fff;background:#1f8a4c;transition:background .08s linear;overflow:hidden}
+#app{height:100%;display:flex;flex-direction:column;padding:16px;gap:12px;max-width:640px;margin:0 auto}
+h1{font-size:1.3rem;margin:4px 0 0}
+p.sub{margin:0;opacity:.9;font-size:.9rem}
+.card{background:rgba(0,0,0,.35);border-radius:14px;padding:12px;display:flex;align-items:center;gap:10px}
+.card .name{font-weight:700;flex:1}
+.card .stat{font-size:.78rem;opacity:.85;display:block;font-weight:400}
+.btn{font:inherit;color:#fff;background:rgba(255,255,255,.22);border:1px solid rgba(255,255,255,.5);border-radius:10px;padding:10px 12px;min-height:44px;cursor:pointer}
+.btn.rec{background:rgba(220,38,38,.85)}
+label.btn{position:relative;overflow:hidden;display:inline-flex;align-items:center}
+.btn input[type=file]{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;font-size:16px}
+#start{display:none;font-size:1.2rem;font-weight:700;background:#fff;color:#111;border:0;padding:16px;border-radius:14px}
+#stage{display:none;flex:1;min-height:0;gap:16px}
+#info{flex:1;display:flex;flex-direction:column;justify-content:center;gap:10px}
+#mode{font-size:2.4rem;font-weight:800}
+#mix{font-size:.9rem;opacity:.95;line-height:1.6}
+#sensor{font-size:.8rem;opacity:.8}
+#sliderWrap{display:flex;flex-direction:column;align-items:center;justify-content:space-between;font-size:.75rem;font-weight:700;padding:6px 0}
+#tilt{writing-mode:vertical-lr;direction:rtl;flex:1;width:56px;margin:8px 0;accent-color:#fff}
+.hide{display:none!important}
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="setup" style="display:flex;flex-direction:column;gap:12px">
+    <h1>Tilt Soundscape</h1>
+    <p class="sub">Add three short clips (upload or record up to 8s). Then press Start.</p>
+    <div id="cards"></div>
+  </div>
+  <button id="start" class="btn">Start</button>
+  <div id="stage">
+    <div id="info">
+      <div id="mode">Nature</div>
+      <div id="mix"></div>
+      <div id="sensor">Waiting for sensors… use the slider on desktop.</div>
+      <button id="stop" class="btn">Stop &amp; edit clips</button>
+    </div>
+    <div id="sliderWrap">
+      <span>Machine</span>
+      <input id="tilt" type="range" min="0" max="1000" value="0" aria-label="Tilt simulator">
+      <span>Nature</span>
+    </div>
+  </div>
+</div>
+<script>
+const KEYS=["Nature","Human","Machine"];
+const COL={Nature:[31,138,76],Human:[240,138,36],Machine:[25,195,214]};
+const bufs={},gains={};
+let ctx,sources=[],active=false,raf,s=0,beta=null,shake=0,manualUntil=0,hasSensor=false;
+const $=id=>document.getElementById(id);
+const getCtx=()=>ctx||(ctx=new (window.AudioContext||window.webkitAudioContext)());
+
+// ---- build clip cards
+const cards=$("cards");cards.style.cssText="display:flex;flex-direction:column;gap:10px";
+KEYS.forEach(k=>{
+  const d=document.createElement("div");d.className="card";
+  d.innerHTML=`<div class="name">${k}<span class="stat" id="st-${k}">No clip yet</span></div>
+  <label class="btn">Upload<input type="file" accept="audio/*,.m4a,.mp3,.wav,.aac,.ogg" id="up-${k}"></label>
+  <button class="btn" id="rc-${k}">● Record</button>`;
+  cards.appendChild(d);
+  $("up-"+k).onchange=async e=>{const f=e.target.files[0];if(!f)return;const ab=await f.arrayBuffer();e.target.value="";load(k,ab,f.name)};
+  $("rc-"+k).onclick=()=>record(k);
+});
+async function load(k,ab,label){
+  try{
+    const b=await getCtx().decodeAudioData(ab);
+    bufs[k]=b;$("st-"+k).textContent="✓ "+(label||"Recorded")+" ("+b.duration.toFixed(1)+"s)";
+    $("start").style.display=KEYS.every(x=>bufs[x])?"block":"none";
+  }catch(e){$("st-"+k).textContent="Couldn't decode that audio. Try another file."}
+}
+async function record(k){
+  const btn=$("rc-"+k);
+  if(btn.rec){btn.rec.stop();return}
+  try{
+    const stream=await navigator.mediaDevices.getUserMedia({audio:true});
+    const mr=new MediaRecorder(stream),chunks=[];
+    btn.rec=mr;btn.textContent="■ Stop";btn.classList.add("rec");
+    mr.ondataavailable=e=>chunks.push(e.data);
+    mr.onstop=async()=>{
+      clearTimeout(t);stream.getTracks().forEach(t=>t.stop());
+      btn.rec=null;btn.textContent="● Record";btn.classList.remove("rec");
+      await load(k,await new Blob(chunks,{type:mr.mimeType}).arrayBuffer(),"Recording");
+    };
+    const t=setTimeout(()=>mr.state==="recording"&&mr.stop(),8000);
+    mr.start();
+  }catch(e){$("st-"+k).textContent="Mic unavailable here. Please upload a file instead."}
+}
+
+// ---- start / stop
+$("start").onclick=async()=>{
+  const perms=[];
+  try{
+    if(typeof DeviceOrientationEvent!=="undefined"&&DeviceOrientationEvent.requestPermission)perms.push(DeviceOrientationEvent.requestPermission());
+    if(typeof DeviceMotionEvent!=="undefined"&&DeviceMotionEvent.requestPermission)perms.push(DeviceMotionEvent.requestPermission());
+  }catch(e){}
+  const c=getCtx();await c.resume();
+  // unlock iOS audio with a silent tick
+  const un=c.createBufferSource();un.buffer=c.createBuffer(1,1,22050);un.connect(c.destination);un.start(0);
+  let res=[];try{res=await Promise.all(perms)}catch(e){}
+  const denied=res.some(r=>r!=="granted");
+  const L=Math.min(...KEYS.map(k=>bufs[k].duration));  // shared loop length keeps clips in sync
+  const t0=c.currentTime+0.15;
+  KEYS.forEach(k=>{
+    const g=c.createGain();g.gain.value=0;g.connect(c.destination);gains[k]=g;
+    const src=c.createBufferSource();src.buffer=bufs[k];src.loop=true;src.loopStart=0;src.loopEnd=L;
+    src.connect(g);src.start(t0);sources.push(src);
+  });
+  window.addEventListener("deviceorientation",onOri);
+  window.addEventListener("devicemotion",onMot);
+  $("sensor").textContent=denied?"Motion permission denied. Use the slider.":"Waiting for sensors… use the slider on desktop.";
+  $("setup").classList.add("hide");$("start").style.display="none";$("stage").style.display="flex";
+  active=true;loop();
+};
+$("stop").onclick=()=>{
+  active=false;cancelAnimationFrame(raf);
+  sources.forEach(x=>{try{x.stop()}catch(e){}});sources=[];
+  window.removeEventListener("deviceorientation",onOri);window.removeEventListener("devicemotion",onMot);
+  $("stage").style.display="none";$("setup").classList.remove("hide");$("start").style.display="block";
+  document.body.style.background="rgb(31,138,76)";
+};
+
+// ---- sensors
+function onOri(e){if(e.beta!=null){beta=e.beta;hasSensor=true}}
+function onMot(e){
+  const a=e.acceleration;let m=0;
+  if(a&&a.x!=null)m=Math.hypot(a.x,a.y,a.z);
+  else{const g=e.accelerationIncludingGravity;if(g&&g.x!=null)m=Math.abs(Math.hypot(g.x,g.y,g.z)-9.8)}
+  shake=Math.max(shake,Math.min(1,m/18));hasSensor=true;
+}
+$("tilt").addEventListener("input",()=>{manualUntil=performance.now()+2500});
+
+// ---- main loop
+function loop(){
+  if(!active)return;
+  const slider=$("tilt");
+  let target;
+  if(performance.now()<manualUntil||!hasSensor||beta==null){
+    target=1-(+slider.value/1000)*0+0; target=+slider.value/1000;
+  }else{
+    const tilt=Math.min(1,Math.max(0,beta/150));   // flat 0°, upright ~75°, steep 130°+
+    target=Math.max(tilt,shake>0.35?shake:0);       // a shake pushes toward Machine
+  }
+  shake*=0.96;
+  s+=(target-s)*0.12;
+  if(performance.now()>=manualUntil&&hasSensor&&beta!=null)slider.value=Math.round(s*1000);
+  const w={Nature:Math.max(0,1-s*2),Human:Math.max(0,1-Math.abs(s-.5)*2),Machine:Math.max(0,(s-.5)*2)};
+  let r=0,g=0,b=0,top="Nature";
+  KEYS.forEach(k=>{
+    ctx&&gains[k].gain.setTargetAtTime(Math.sqrt(w[k]),ctx.currentTime,0.08);  // equal-power fade
+    r+=COL[k][0]*w[k];g+=COL[k][1]*w[k];b+=COL[k][2]*w[k];
+    if(w[k]>w[top])top=k;
+  });
+  document.body.style.background=`rgb(${r|0},${g|0},${b|0})`;
+  $("mode").textContent=top;
+  $("mix").innerHTML=KEYS.map(k=>`${k}: ${Math.round(w[k]*100)}%`).join("<br>");
+  if(hasSensor&&beta!=null)$("sensor").textContent=`Tilt ${Math.round(beta)}° · shake ${Math.round(shake*100)}%`;
+  raf=requestAnimationFrame(loop);
+}
+</script>
+</body>
+</html>
